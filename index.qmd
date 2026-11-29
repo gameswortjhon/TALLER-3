@@ -1,0 +1,567 @@
+---
+title: "Regresión logística binaria con R"
+subtitle: "Ejercicio aplicado"
+author: 
+  - name: Anyi Enciso<br>Natalia Useche<br>Jhon Garzon<br>Milton Nieto
+    affiliation: "Escuela Superior de Administración Pública - ESAP"
+    affiliation-url: "https://www.esap.edu.co/"
+date: today
+lang: es
+title-block-banner: "#98b6ed"
+
+format:
+  html:
+    page-layout: full
+    fontsize: 14pt
+    toc: true
+    toc-depth: 3
+    toc-location: right
+    number-sections: true
+    code-fold: true
+    code-summary: "Ver código"
+    theme: dark
+    highlight-style: monokai
+    html-math-method: katex
+    smooth-scroll: true
+    link-external-newwindow: true
+    code-overflow: scroll
+    favicon: favicon.ico
+    css: estilos.css
+    
+editor: visual
+
+knitr:
+  opts_chunk:
+    message: false
+    warning: false
+    fig.align: center
+    fig.width: 6
+    fig.height: 6
+    out.width: "70%"
+---
+
+```{=html}
+<div style="position:absolute; top:10px; right:10px;">
+<img src="Logo_Esap.png" width="170">
+</div>
+```
+
+```{=html}
+<style>
+:not(pre) > code:not(.sourceCode) {
+  color: #003366 !important;
+  background-color: #e8edf5 !important;
+  font-weight: 500;
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+</style>
+```
+
+# Cargar Paquetes
+
+```{r}
+#| message: false
+#| warning: false
+#| code-fold: true
+#| code-summary: "Ver código"
+
+ipak <- function(pkg){
+
+  options(repos = c(CRAN="https://cloud.r-project.org"))
+
+  new.pkg <- pkg[!(pkg %in% rownames(installed.packages()))]
+
+  if(length(new.pkg)) install.packages(new.pkg, dependencies = TRUE)
+
+  invisible(lapply(pkg, function(p)
+    suppressPackageStartupMessages(library(p, character.only = TRUE))
+  ))
+}
+
+packages <- c("tidyverse","kableExtra","readxl")
+
+ipak(packages)
+```
+
+# .Actividades para los estudiantes
+
+## .Actividad 1. Comprensión teórica
+
+### .¿Por qué la regresión logística binaria es apropiada cuando la variable dependiente tiene dos categorías?
+
+Porque permite estimar la probabilidad de que ocurra un evento cuando el resultado solo puede tomar dos valores, generalmente 0 y 1. Por ejemplo, un trámite administrativo puede presentar retraso (1) o no presentarlo (0). El modelo logístico transforma el predictor lineal en una probabilidad entre 0 y 1, lo que permite clasificar los casos mediante un umbral.
+
+### .¿Qué diferencia existe entre probabilidad y momios (odds)?
+
+La probabilidad expresa la posibilidad de ocurrencia de un evento respecto al total de resultados posibles. Los momios comparan la probabilidad de ocurrencia con la probabilidad de no ocurrencia.
+
+$$\text{Odds}=\frac{p}{1-p}$$
+
+Por ejemplo, si la probabilidad de retraso es 0.60, los momios son $0.60/0.40=1.5$. Esto significa que hay 1.5 posibilidades de ocurrencia por cada posibilidad de no ocurrencia; no significa que la probabilidad sea del 150 %.
+
+### .¿Qué representa el logit?
+
+Es el logaritmo natural de los momios. Transforma una probabilidad comprendida entre cero y uno (sin incluir los extremos) en un valor real y permite relacionarla linealmente con las variables explicativas.
+
+$$\operatorname{logit}(p)=\log\left(\frac{p}{1-p}\right)=\beta_0+\beta_1X_1+\cdots+\beta_kX_k$$
+
+### .¿Cómo se interpreta un OR mayor que 1? ¿Y uno menor que 1?
+
+El OR o razón de momios se obtiene como $OR=e^{\beta_j}$. Un OR mayor que 1 significa que los momios aumentan; si es menor que 1, disminuyen; y si es igual a 1, no cambian. Por ejemplo, un OR de 1.40 indica un aumento del 40 % en los momios, y uno de 0.80 una disminución del 20 %, por cada unidad adicional del predictor, manteniendo constantes las demás variables.
+
+### .¿Por qué no es correcto interpretar un OR como un cambio directo en puntos porcentuales de probabilidad?
+
+Porque el OR actúa sobre los momios y no directamente sobre la probabilidad. La variación en probabilidad depende de la probabilidad inicial y de los demás predictores. Por ejemplo, con una probabilidad inicial del 20 %, duplicar los momios produce una probabilidad de 33.33 %, un aumento de 13.33 puntos porcentuales, no de 100 puntos.
+
+## .Actividad 2. Interpretación de resultados
+
+### .Construcción de la base de datos y ejecución del modelo
+
+Se conserva el código de simulación del docente, con 1.200 trámites y semilla 2026. Se incluye el código necesario para reproducir las respuestas, sin copiar los capítulos teóricos previos.
+
+```{r}
+# Código original de la guía del docente (punto 5.2).
+set.seed(2026)
+
+n <- 1200
+
+datos <- data.frame(
+  complejidad = sample(1:5, n, replace = TRUE),
+  carga_trabajo = round(runif(n, 10, 100), 1),
+  funcionarios = sample(2:15, n, replace = TRUE),
+  digitalizacion = round(runif(n, 0, 100), 1),
+  documentos_incompletos = rbinom(n, 1, 0.25),
+  capacitacion = round(runif(n, 0, 40), 1)
+)
+
+# Predictor lineal utilizado para generar la respuesta simulada
+eta <- -2.3 +
+  0.38 * datos$complejidad +
+  0.025 * datos$carga_trabajo -
+  0.10 * datos$funcionarios -
+  0.018 * datos$digitalizacion +
+  0.95 * datos$documentos_incompletos -
+  0.025 * datos$capacitacion
+
+# Transformación logística
+p_retraso <- 1 / (1 + exp(-eta))
+
+# Variable dependiente binaria
+datos$retraso <- rbinom(n, size = 1, prob = p_retraso)
+
+# Etiquetas para facilitar la lectura
+datos$retraso_factor <- factor(
+  datos$retraso,
+  levels = c(0, 1),
+  labels = c("No", "Si")
+)
+
+head(datos)
+
+# Frecuencia de cada categoría
+table(datos$retraso_factor)
+```
+
+```{r}
+barplot(table(datos$retraso_factor), col = c("#F8766D", "#00BFC4"),
+        main = "Trámites según presencia de retraso", ylab = "Frecuencia",
+        xlab = "Retraso observado")
+```
+
+```{r}
+modelo <- glm(
+  retraso ~ complejidad + carga_trabajo + funcionarios +
+    digitalizacion + documentos_incompletos + capacitacion,
+  data = datos,
+  family = binomial(link = "logit")
+)
+
+summary(modelo)
+```
+
+```{r}
+# Tabla de coeficientes, OR e intervalos de confianza del 95 % (perfil)
+tabla_or <- function(m) {
+  b <- coef(m)
+  ic <- suppressMessages(confint(m))
+  data.frame(Variable = names(b), Coeficiente = unname(b),
+             OR = unname(exp(b)), LI_95 = exp(ic[,1]),
+             LS_95 = exp(ic[,2]), Valor_p = coef(summary(m))[,4],
+             row.names = NULL)
+}
+# Odds ratios
+OR <- exp(coef(modelo))
+OR
+
+IC_OR <- exp(confint(modelo))
+
+tabla_OR <- data.frame(
+  Variable = names(coef(modelo)),
+  Coeficiente = coef(modelo),
+  OR = exp(coef(modelo)),
+  LI_95 = IC_OR[, 1],
+  LS_95 = IC_OR[, 2],
+  Valor_p = summary(modelo)$coefficients[, 4],
+  row.names = NULL
+)
+
+tabla_OR
+knitr::kable(tabla_OR, digits = 4, caption = "Coeficientes y razones de momios")
+```
+
+Los valores de referencia publicados en la guía son 964 trámites sin retraso y 236 con retraso. Los coeficientes de las tablas se calculan al ejecutar el archivo; las comparaciones con la guía permiten verificar la reproducción del ejemplo.
+
+### .¿Qué variables tienen coeficientes positivos?
+
+Complejidad, carga de trabajo y documentos incompletos. Estas variables se asocian con mayores momios de retraso, manteniendo constantes las demás. Según el modelo, sus coeficientes son `r paste(round(coef(modelo)[c("complejidad","carga_trabajo","documentos_incompletos")], 4), collapse = ", ")`, respectivamente.
+
+### .¿Qué variables tienen coeficientes negativos?
+
+Funcionarios, digitalización y capacitación. Sus coeficientes son `r paste(round(coef(modelo)[c("funcionarios","digitalizacion","capacitacion")], 4), collapse = ", ")`, respectivamente. Una mayor disponibilidad de personal, digitalización y capacitación se asocia con menores momios de retraso.
+
+### .¿Cuáles coeficientes presentan evidencia estadística al nivel del 5 %?
+
+Se utiliza un nivel de significancia de $\alpha=0.05$. La hipótesis nula para cada coeficiente es $H_0:\beta_j=0$.
+
+```{r}
+significativos <- subset(tabla_OR, Valor_p < 0.05)
+knitr::kable(significativos, digits = 5)
+```
+
+En el modelo de la base completa, los seis predictores presentan valores p inferiores a 0.05, por lo cual existe evidencia estadística de asociación con el retraso. El intercepto también es estadísticamente significativo, aunque no constituye una variable explicativa.
+
+### .Interprete el OR de documentos_incompletos.
+
+El OR es `r round(exp(coef(modelo)["documentos_incompletos"]), 4)`. Los trámites con documentos incompletos tienen aproximadamente 3.21 veces los momios de retraso de aquellos con documentos completos, manteniendo constantes los demás predictores. Esto corresponde a un incremento aproximado de `r round(100*(exp(coef(modelo)["documentos_incompletos"])-1),2)` % en los momios, no en la probabilidad.
+
+### .Interprete el OR de digitalizacion, teniendo en cuenta que se mide en puntos porcentuales.
+
+El OR es `r round(exp(coef(modelo)["digitalizacion"]), 5)`. Por cada punto porcentual adicional de digitalización, los momios de retraso disminuyen aproximadamente `r round(100*(1-exp(coef(modelo)["digitalizacion"])),2)` %, manteniendo constantes las otras variables. Diez puntos porcentuales adicionales se asocian con una disminución aproximada de `r round(100*(1-exp(10*coef(modelo)["digitalizacion"])),2)` % en los momios.
+
+### .¿Puede concluirse que una variable causa el retraso? Justifique.
+
+No. El modelo identifica asociaciones estadísticas condicionadas a las variables incluidas. La significancia estadística no garantiza causalidad; pueden existir variables omitidas, factores de confusión o sesgos. Además, en este caso se trabaja con una simulación y no con observaciones reales de una entidad pública.
+
+## .Actividad 3. Cambio del umbral de clasificación
+
+### .Separación entre entrenamiento y prueba
+
+Se conserva la semilla 123 y la división estratificada de la guía (aproximadamente 70 % entrenamiento y 30 % prueba). Las comparaciones se realizan sobre el mismo conjunto de prueba y las mismas probabilidades.
+
+```{r}
+set.seed(123)
+
+indices_entrenamiento <- unlist(
+  lapply(split(seq_len(nrow(datos)), datos$retraso), function(ind) {
+    sample(ind, size = floor(0.70 * length(ind)))
+  })
+)
+
+entrenamiento <- datos[indices_entrenamiento, ]
+prueba <- datos[-indices_entrenamiento, ]
+
+modelo_train <- glm(
+  retraso ~ complejidad + carga_trabajo + funcionarios +
+    digitalizacion + documentos_incompletos + capacitacion,
+  data = entrenamiento,
+  family = binomial(link = "logit")
+)
+
+summary(modelo_train)
+
+prob_prueba <- predict(
+  modelo_train,
+  newdata = prueba,
+  type = "response"
+)
+c(Entrenamiento = nrow(entrenamiento), Prueba = nrow(prueba))
+```
+
+### .Matrices de confusión para los umbrales 0.40, 0.50 y 0.60
+
+```{r}
+matriz_clasificacion <- function(y, p, umbral) {
+  table(Observado = factor(y, levels = 0:1),
+        Predicho = factor(as.integer(p >= umbral), levels = 0:1))
+}
+# Se completan las instrucciones del punto 6.3 de la guía.
+pred_040 <- ifelse(prob_prueba >= 0.40, 1, 0)
+pred_050 <- ifelse(prob_prueba >= 0.50, 1, 0)
+pred_060 <- ifelse(prob_prueba >= 0.60, 1, 0)
+
+table(Observado = prueba$retraso, Predicho = pred_040)
+table(Observado = prueba$retraso, Predicho = pred_050)
+table(Observado = prueba$retraso, Predicho = pred_060)
+
+# Se fijan los niveles 0 y 1 para calcular las métricas sin errores.
+matriz_040 <- matriz_clasificacion(prueba$retraso, prob_prueba, 0.40)
+matriz_050 <- matriz_clasificacion(prueba$retraso, prob_prueba, 0.50)
+matriz_060 <- matriz_clasificacion(prueba$retraso, prob_prueba, 0.60)
+```
+
+```{r}
+calcular_metricas <- function(m) {
+  VN <- as.numeric(m[1,1]); FP <- as.numeric(m[1,2])
+  FN <- as.numeric(m[2,1]); VP <- as.numeric(m[2,2])
+  div <- function(a,b) if (b == 0) NA_real_ else a/b
+  c(VN=VN, FP=FP, FN=FN, VP=VP,
+    Exactitud=div(VP+VN,sum(m)), Precision=div(VP,VP+FP),
+    Sensibilidad=div(VP,VP+FN), Especificidad=div(VN,VN+FP),
+    F1=div(2*VP,2*VP+FP+FN))
+}
+comparacion <- data.frame(Umbral = c(0.40,0.50,0.60),
+  rbind(calcular_metricas(matriz_040), calcular_metricas(matriz_050),
+        calcular_metricas(matriz_060)))
+knitr::kable(comparacion, digits = 3, caption = "Comparación de umbrales en prueba")
+```
+
+```{r}
+mat <- t(as.matrix(comparacion[,c("Sensibilidad","Especificidad","Precision")]))
+barplot(mat, beside = TRUE, names.arg = c("0.40","0.50","0.60"),
+        col = c("#2878B5","#61A88A","#E9A23B"), ylim = c(0,1.18),
+        main = "Desempeño según umbral", ylab = "Proporción", xlab = "Umbral")
+legend("top", legend = c("Sensibilidad","Especificidad","Precisión"),
+       fill = c("#2878B5","#61A88A","#E9A23B"), horiz = TRUE,
+       bty = "n", cex = 0.85)
+```
+
+### .¿Qué ocurre con la sensibilidad al disminuir el umbral?
+
+La sensibilidad aumenta o se mantiene, porque se clasifican más observaciones como posibles retrasos. Al pasar de 0.60 a 0.40, en el ejemplo la sensibilidad pasa de `r sprintf("%.2f %%",100*comparacion$Sensibilidad[3])` a `r sprintf("%.2f %%",100*comparacion$Sensibilidad[1])`. Un umbral inferior permite detectar más casos de riesgo que de otra forma podrían pasar inadvertidos.
+
+### .¿Qué ocurre con la cantidad de falsos positivos?
+
+Al disminuir el umbral, los falsos positivos pueden aumentar, ya que más trámites reciben una alerta. Con 0.40 se presentan `r comparacion$FP[1]` falsos positivos; con 0.60 se presentan `r comparacion$FP[3]`. La entidad debe revisar más trámites que finalmente no se retrasan.
+
+### .¿Qué umbral recomendaría si la entidad desea detectar la mayor cantidad posible de retrasos? Explique los costos de esa decisión.
+
+Entre los tres umbrales evaluados, se recomienda 0.40 para priorizar la detección de retrasos. Con este valor se identifican `r comparacion$VP[1]` retrasos reales y se generan `r comparacion$FP[1]` alertas falsas. Su costo es una mayor carga de revisión, posible saturación del personal y utilización de recursos en trámites sin retraso. Se recomienda validar el umbral con datos adicionales y ajustar la capacidad operativa antes de aplicarlo a casos reales.
+
+## .Actividad 4. Nuevo problema de clasificación
+
+Una secretaría municipal desea estimar si una solicitud ciudadana requerirá una revisión especializada (Sí/No).
+
+### .Variable dependiente binaria
+
+`revision_especializada`: 1 si la solicitud requiere revisión por personal especializado; 0 si puede resolverse mediante el trámite ordinario.
+
+### .Cinco variables explicativas
+
+| Variable | Medición | Justificación |
+|------------------------|------------------------|------------------------|
+| `complejidad` | Escala de 1 a 5 | Las solicitudes complejas pueden necesitar una revisión técnica adicional. |
+| `documentos_incompletos` | 1 = Sí; 0 = No | La falta de soportes puede requerir comprobaciones adicionales. |
+| `dependencias_involucradas` | Número de áreas | La intervención de varias áreas puede aumentar la necesidad de revisión. |
+| `antecedentes_asociados` | Número de expedientes relacionados | Más antecedentes pueden exigir un análisis documental especializado. |
+| `interpretacion_normativa` | 1 = Sí; 0 = No | Una duda normativa puede requerir asesoría jurídica. |
+
+### .Unidad de análisis
+
+Cada solicitud ciudadana radicada ante la secretaría municipal.
+
+### .Fuente institucional de los datos
+
+Registro de radicación, sistema de PQRS, inventarios documentales y registros de asignación de solicitudes. Para el ejercicio no se utilizan registros personales reales. Los predictores se medirían al momento de radicar o realizar la revisión inicial, antes de conocer el resultado final.
+
+### .Consecuencias de los falsos positivos y falsos negativos
+
+Un falso positivo deriva una solicitud ordinaria a revisión especializada sin necesidad, lo que consume recursos y puede retrasar otras solicitudes. Un falso negativo omite una revisión necesaria, lo que puede ocasionar una respuesta incompleta o incorrecta.
+
+### .Métrica prioritaria para evaluar el modelo
+
+Se prioriza la sensibilidad, porque interesa detectar la mayor proporción de solicitudes que realmente requieren revisión especializada. También debe vigilarse la precisión para evitar la saturación del equipo técnico.
+
+## .Actividad 5. Proyecto aplicado
+
+**Título del proyecto:** Modelo de regresión logística binaria para estimar el riesgo de retraso en la atención de solicitudes documentales de la E.S.E. Hospital Santa Ana de Falan.
+
+### .Descripción del problema público y pregunta de investigación
+
+La gestión documental de una institución pública de salud requiere localizar y suministrar oportunamente documentos para atender solicitudes administrativas y ciudadanas. La acumulación de solicitudes, la disponibilidad del personal, el estado de organización de los archivos y la complejidad de la búsqueda pueden dificultar una respuesta oportuna. Se plantea un caso académico hipotético inspirado en una E.S.E. municipal; no constituye un diagnóstico estadístico real del hospital.
+
+**Pregunta de investigación:** ¿Qué factores de la gestión documental se asocian con la probabilidad de retraso en la atención de una solicitud documental en la E.S.E. Hospital Santa Ana de Falan?
+
+### .Objetivo general
+
+Estimar la probabilidad de retraso de una solicitud documental mediante un modelo de regresión logística binaria, con el fin de identificar factores asociados y apoyar la priorización preventiva de las solicitudes en una entidad pública de salud.
+
+### .Variable dependiente y codificación 0/1
+
+`retraso`: 1 si la solicitud supera el plazo de atención aplicable; 0 si se atiende dentro del plazo. La unidad de análisis es cada solicitud documental finalizada. El plazo aplicable se entiende definido según el tipo de solicitud, sin asumir un plazo uniforme para todas.
+
+### .Variables explicativas y su justificación
+
+| Variable | Medición | Justificación |
+|------------------------|------------------------|------------------------|
+| `solicitudes_pendientes` | Número al momento de radicar | Mayor acumulación puede incrementar la carga de trabajo. |
+| `personal_disponible` | Número de personas disponibles | Más personal puede facilitar la atención oportuna. |
+| `organizacion` | Índice de 0 a 100 | Una mejor organización puede facilitar la localización. |
+| `complejidad` | Escala ordinal de 1 a 5 | Búsquedas complejas pueden demandar más tiempo. |
+| `capacitacion` | Horas de formación del equipo en el último año | La formación puede facilitar una gestión más eficiente. |
+
+Las cinco variables se conocerían en el momento inicial de la solicitud, antes de observar el retraso.
+
+### .Fuente de datos y controles de calidad
+
+La fuente potencial serían los registros institucionales de radicación, control de solicitudes, inventarios documentales y registros de capacitación. En este proyecto se simulan 500 observaciones. No se incluyen nombres, documentos de identidad, historias clínicas ni información confidencial. Los rangos son supuestos pedagógicos, no mediciones institucionales.
+
+```{r}
+set.seed(2027)
+n_h <- 500
+hospital <- data.frame(
+  id_solicitud = seq_len(n_h),
+  solicitudes_pendientes = sample(0:40, n_h, replace = TRUE),
+  personal_disponible = sample(1:5, n_h, replace = TRUE),
+  organizacion = round(runif(n_h, 20, 100), 1),
+  complejidad = sample(1:5, n_h, replace = TRUE),
+  capacitacion = round(runif(n_h, 0, 40), 1)
+)
+# Relación hipotética para simular el desenlace, no un hallazgo real.
+eta_h <- with(hospital, -0.7 + 0.075*solicitudes_pendientes -
+                0.38*personal_disponible - 0.025*organizacion +
+                0.60*complejidad - 0.025*capacitacion)
+hospital$retraso <- rbinom(n_h, 1, plogis(eta_h))
+knitr::kable(head(hospital), caption = "Registros sintéticos del proyecto")
+```
+
+```{r}
+controles <- data.frame(
+  Control = c("Valores faltantes", "Identificadores duplicados",
+              "Registros fuera de rango", "Respuesta no binaria"),
+  Incidencias = c(sum(is.na(hospital)), sum(duplicated(hospital$id_solicitud)),
+    sum(with(hospital, solicitudes_pendientes < 0 | solicitudes_pendientes > 40 |
+          personal_disponible < 1 | personal_disponible > 5 |
+          organizacion < 0 | organizacion > 100 | complejidad < 1 |
+          complejidad > 5 | capacitacion < 0 | capacitacion > 40)),
+    sum(!hospital$retraso %in% c(0,1)))
+)
+knitr::kable(controles)
+summary(hospital[,-1])
+```
+
+```{r}
+barplot(table(factor(hospital$retraso, levels=0:1,
+                     labels=c("Sin retraso","Con retraso"))),
+        col=c("#F8766D","#00BFC4"), ylab="Frecuencia",
+        main="Distribución de solicitudes documentales simuladas")
+```
+
+La base contiene `r nrow(hospital)` solicitudes y `r sum(hospital$retraso)` retrasos simulados (`r round(100*mean(hospital$retraso),2)` %). Se verifican faltantes, identificadores duplicados, rangos y codificación binaria. Los controles no reemplazan una auditoría de datos reales.
+
+### .Estimación del modelo en R
+
+Se divide la base en entrenamiento y prueba de manera estratificada, para evaluar el modelo sobre casos no utilizados durante la estimación.
+
+```{r}
+set.seed(321)
+ind_h <- unlist(lapply(split(seq_len(nrow(hospital)), hospital$retraso),
+                       function(i) sample(i, floor(0.70*length(i)))))
+train_h <- hospital[ind_h, ]
+test_h <- hospital[-ind_h, ]
+modelo_h <- glm(retraso ~ solicitudes_pendientes + personal_disponible +
+                  organizacion + complejidad + capacitacion,
+                data = train_h, family = binomial(link="logit"))
+summary(modelo_h)
+c(Entrenamiento=nrow(train_h), Prueba=nrow(test_h))
+```
+
+### .Interpretación de coeficientes y OR
+
+```{r}
+tabla_h <- tabla_or(modelo_h)
+knitr::kable(tabla_h, digits = 4, caption="Coeficientes y OR del proyecto")
+```
+
+```{r}
+# Gráfico de OR e intervalos de confianza; se excluye el intercepto.
+res <- tabla_h[-1, ]
+op <- par(mar=c(5,10,3,2))
+plot(res$OR, seq_len(nrow(res)), log="x", yaxt="n", pch=19,
+     col="#19558B", xlim=range(c(res$LI_95,res$LS_95,1)),
+     xlab="Razón de momios (escala logarítmica)", ylab="",
+     main="OR e intervalos de confianza del 95 %")
+axis(2, at=seq_len(nrow(res)), labels=res$Variable, las=1, cex.axis=.8)
+segments(res$LI_95, seq_len(nrow(res)), res$LS_95,
+         seq_len(nrow(res)), col="#19558B", lwd=2)
+abline(v=1, lty=2, col="gray40")
+par(op)
+```
+
+```{r}
+#| results: asis
+# Interpretación numérica generada a partir del modelo estimado.
+nombres <- c("Solicitudes pendientes","Personal disponible","Organización documental",
+             "Complejidad de la solicitud","Capacitación del equipo")
+unidades <- c("una solicitud pendiente adicional","una persona adicional",
+              "un punto adicional del índice","un nivel adicional de complejidad",
+              "una hora adicional de capacitación")
+for(i in seq_len(nrow(res))) {
+  or <- res$OR[i]
+  cambio <- if(or >= 1) "aumento" else "disminución"
+  evidencia <- if(res$Valor_p[i] < .05) "presenta" else "no presenta"
+  cat(sprintf("- **%s:** por %s, se estima un %s del %.2f %% en los momios de retraso (OR = %.3f), manteniendo constantes los demás predictores. El coeficiente %s evidencia estadística al 5 %% (p = %s).\n", nombres[i], unidades[i], cambio, abs(or-1)*100, or, evidencia, format.pval(res$Valor_p[i], digits=3)))
+}
+```
+
+Estas asociaciones reflejan el diseño de la simulación y la variabilidad de la muestra. Los coeficientes no prueban que modificar un predictor produzca un cambio causal en el retraso real.
+
+### .Evaluación con matriz de confusión y métricas
+
+```{r}
+prob_h <- predict(modelo_h, newdata=test_h, type="response")
+matriz_h <- matriz_clasificacion(test_h$retraso, prob_h, 0.50)
+matriz_h
+m_h <- calcular_metricas(matriz_h)
+knitr::kable(data.frame(Indicador=names(m_h)[5:9],
+                        Valor=unname(m_h[5:9])), digits=3)
+```
+
+```{r}
+# Representación visual de la matriz de confusión.
+plot.new()
+plot.window(xlim=c(0,2), ylim=c(0,2), asp=1)
+for (i in 1:2) for (j in 1:2) {
+  y <- 2-i
+  rect(j-1,y,j,y+1,col=if(i==j) "#D8EDE5" else "#F8DFD5",border="white",lwd=3)
+  text(j-.5,y+.5,matriz_h[i,j],cex=2)
+}
+axis(1,at=c(.5,1.5),labels=c("0: No","1: Sí"),tick=FALSE)
+axis(2,at=c(.5,1.5),labels=c("1: Sí","0: No"),tick=FALSE,las=1)
+title(main="Matriz de confusión – conjunto de prueba",xlab="Predicho",ylab="Observado")
+```
+
+En el conjunto de prueba, el modelo identifica `r m_h["VP"]` retrasos correctamente y `r m_h["VN"]` solicitudes sin retraso. Se registran `r m_h["FP"]` falsos positivos y `r m_h["FN"]` falsos negativos. La exactitud es `r round(100*m_h["Exactitud"],2)` %, la precisión es `r round(100*m_h["Precision"],2)` % y la sensibilidad es `r round(100*m_h["Sensibilidad"],2)` %. La especificidad es `r round(100*m_h["Especificidad"],2)` % y F1 es `r round(m_h["F1"],3)`. Para prevenir retrasos se debe prestar especial atención a la sensibilidad y a los falsos negativos, no solo a la exactitud.
+
+#### .Curva ROC y AUC
+
+```{r}
+# ROC y AUC sin paquetes adicionales.
+# Orden descendente de probabilidades; se agrupan empates.
+orden <- order(prob_h,decreasing=TRUE)
+y_orden <- test_h$retraso[orden]
+p_orden <- prob_h[orden]
+ultimos <- which(!duplicated(p_orden,fromLast=TRUE))
+tpr <- c(0,cumsum(y_orden)[ultimos]/sum(y_orden))
+fpr <- c(0,cumsum(1-y_orden)[ultimos]/sum(1-y_orden))
+auc_h <- sum(diff(fpr)*(head(tpr,-1)+tail(tpr,-1))/2)
+plot(fpr,tpr,type="l",lwd=2,col="#19558B",xlim=c(0,1),ylim=c(0,1),
+     xlab="Tasa de falsos positivos",ylab="Sensibilidad",main="Curva ROC")
+abline(0,1,lty=2,col="gray50")
+legend("bottomright",legend=sprintf("AUC = %.3f",auc_h),bty="n")
+```
+
+El AUC obtenido es `r round(auc_h,3)`. Este indicador resume la capacidad del modelo de ordenar casos con y sin retraso; 0.5 representa una discriminación similar al azar y 1 una discriminación perfecta. No mide la calibración de probabilidades ni acredita utilidad real por tratarse de datos simulados.
+
+### .Riesgos de privacidad, sesgo y uso inadecuado
+
+- **Privacidad:** minimizar los datos, excluir historias clínicas e identificadores personales y limitar los accesos a los registros institucionales.
+- **Sesgo:** evaluar si los errores se concentran en ciertos tipos de solicitudes o dependencias y revisar si existen registros históricos incompletos.
+- **Uso inadecuado:** las alertas no deben usarse para negar información, modificar plazos, imponer sanciones o atribuir responsabilidades individuales automáticamente.
+- **Transparencia y supervisión:** documentar el origen de los datos, variables, versiones, métricas y decisiones; asegurar revisión por personal competente.
+
+### .Recomendación sobre cómo apoyar la gestión pública con los resultados
+
+Se propone utilizar el modelo como herramienta preventiva para identificar solicitudes que requieren seguimiento prioritario, redistribuir cargas de trabajo y orientar acciones de organización documental y capacitación. Antes de usarlo en la E.S.E. se requiere recolectar datos institucionales autorizados, validar la calidad de los registros, evaluar el modelo en períodos posteriores y ajustar los umbrales considerando los recursos disponibles. El modelo no sustituye el criterio del funcionario ni las obligaciones de respuesta de la entidad.
+
+**Referencia de trabajo:** Salgado Horta, D. (2026). *Regresión logística binaria con R*. Escuela Superior de Administración Pública. [Material didáctico](https://dagoberto1967.github.io/RLB/) y transcripción del código original suministrada en el archivo `Regresión logística binaria con R.txt`.
